@@ -38,7 +38,7 @@ import java.util.UUID;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A scope of ephemeral data deleted on every store provider (IKE-Network/ike-issues#1313): two
+ * A scope of local data saved in a file, deleted on every store provider (IKE-Network/ike-issues#1313): two
  * documents written over the starter set, one revised under a STAMP of its own, and its scope
  * deleted. The deleted document's components, public ids, citations and search text are gone,
  * its own STAMP is collected and the shared one kept, and the other document is whole; on a
@@ -65,8 +65,8 @@ class ScopeDeleteIT {
         in.setProperty(StarterSetProbeIT.KB_FILE, StarterSetRoundTripIT.starterSet().toString());
 
         Properties written = ForkedJvm.run(Write.class, in, Duration.ofMinutes(10));
-        assertEquals("EPHEMERAL", written.getProperty("kind.line"), provider + ": a line of the document's own pattern");
-        assertEquals("EPHEMERAL", written.getProperty("kind.comment"), provider + ": a comment in the shared comment pattern");
+        assertEquals("FILE", written.getProperty("kind.line"), provider + ": a line of the document's own pattern");
+        assertEquals("FILE", written.getProperty("kind.comment"), provider + ": a comment in the shared comment pattern");
         assertEquals("1", written.getProperty("collected"), provider + ": A's own STAMP is collected");
         assertEquals("1", written.getProperty("kept"), provider + ": the STAMP A shares with B is kept");
         assertIndexed(provider, "as the store is written", written, "a");
