@@ -36,7 +36,7 @@
              10.5.1 turns its Vector API code on only up to Java 26 and warns on 27; the property
              raises that limit, as in every other member. Drop it when a Lucene release supports
              Java 27. -->
-        <argLine>--add-modules jdk.incubator.vector -Dorg.apache.lucene.vectorization.upperJavaFeatureVersion=27</argLine>
+        <argLine>--add-modules jdk.incubator.vector -Dorg.apache.lucene.vectorization.upperJavaFeatureVersion=27 -Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager -Dlog4j.jul.LoggerAdapter=org.apache.logging.log4j.jul.CoreLoggerAdapter</argLine>
         <maven.deploy.skip>true</maven.deploy.skip>
         <!-- Tests only: no jar is made, so there is nothing to install either. -->
         <maven.install.skip>true</maven.install.skip>
@@ -207,6 +207,11 @@
             <artifactId>test-logging</artifactId>
             <scope>test</scope>
         </dependency>
+        <dependency>
+            <groupId>org.apache.logging.log4j</groupId>
+            <artifactId>log4j-jul</artifactId>
+            <scope>test</scope>
+        </dependency>
     </dependencies>
 
     <build>
@@ -230,7 +235,9 @@
                          need the heap. protobuf-java uses sun.misc.Unsafe, which the
                          JVM warns about unless memory access is allowed, as every other
                          test JVM in the workspace allows it. -->
-                    <argLine>@{failsafeArgLine} --enable-preview -Xmx${kb.validation.heap} --sun-misc-unsafe-memory-access=allow</argLine>
+                    <argLine>@{failsafeArgLine} --enable-preview -Xmx${kb.validation.heap} --sun-misc-unsafe-memory-access=allow
+                        --add-modules jdk.incubator.vector -Dorg.apache.lucene.vectorization.upperJavaFeatureVersion=27
+                        -Djava.util.logging.manager=org.apache.logging.log4j.jul.LogManager -Dlog4j.jul.LoggerAdapter=org.apache.logging.log4j.jul.CoreLoggerAdapter</argLine>
                     <systemPropertyVariables>
                         <snomed.data.directory>${snomed.data.directory}</snomed.data.directory>
                         <starter.set.data.directory>${starter.set.data.directory}</starter.set.data.directory>
