@@ -65,8 +65,8 @@ class ScopeDeleteIT {
         in.setProperty(StarterSetProbeIT.KB_FILE, StarterSetRoundTripIT.starterSet().toString());
 
         Properties written = ForkedJvm.run(Write.class, in, Duration.ofMinutes(10));
-        assertEquals("FILE", written.getProperty("kind.line"), provider + ": a line of the document's own pattern");
-        assertEquals("FILE", written.getProperty("kind.comment"), provider + ": a comment in the shared comment pattern");
+        assertEquals("file", written.getProperty("residence.line"), provider + ": a line of the document's own pattern");
+        assertEquals("file", written.getProperty("residence.comment"), provider + ": a comment in the shared comment pattern");
         assertEquals("1", written.getProperty("collected"), provider + ": A's own STAMP is collected");
         assertEquals("1", written.getProperty("kept"), provider + ": the STAMP A shares with B is kept");
         assertIndexed(provider, "as the store is written", written, "a");
@@ -156,8 +156,8 @@ class ScopeDeleteIT {
 
             // An element of the document's own pattern and one of the shared comment pattern both classify as ephemeral,
             // the first from its pattern (read from the nid where the layout carries it), the second from its own birth.
-            out.setProperty("kind.line", dev.ikm.tinkar.entity.boundary.EntityBoundaries.kindOf(PrimitiveData.nid(a[2])).name());
-            out.setProperty("kind.comment", dev.ikm.tinkar.entity.boundary.EntityBoundaries.kindOf(PrimitiveData.nid(a[4])).name());
+            out.setProperty("residence.line", dev.ikm.tinkar.entity.boundary.EntityBoundaries.residenceOf(PrimitiveData.nid(a[2])).recordedName());
+            out.setProperty("residence.comment", dev.ikm.tinkar.entity.boundary.EntityBoundaries.residenceOf(PrimitiveData.nid(a[4])).recordedName());
             PublicId linkA = link(documents, a[2]);
             out.setProperty("a.pattern", a[0].asUuidArray()[0].toString());
             out.setProperty("a.link", linkA.asUuidArray()[0].toString());
