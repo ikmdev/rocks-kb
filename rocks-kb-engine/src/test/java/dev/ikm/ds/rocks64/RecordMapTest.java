@@ -27,11 +27,31 @@ class RecordMapTest {
         return new RecordMap(db.db, db.handle(Rocks64Store.Family.ENTITIES), db.handle(Rocks64Store.Family.REFERENCES), stamp -> false, db.recordIngest());
     }
 
+    /** A map whose load phase seals its runs small, so that many threads seal hundreds of them. */
+    private static RecordMap smallRunsMap(TestDb db) {
+        return new RecordMap(db.db, db.handle(Rocks64Store.Family.ENTITIES), db.handle(Rocks64Store.Family.REFERENCES),
+                stamp -> false, db.recordIngest(4096, 64));
+    }
+
+    /**
+     * A map in a test's try statement, which closes it whatever the test finds, and before the
+     * database. Its writer must stop before the database closes: left running, it writes to a
+     * closed database, the test run crashes in RocksDB, and the failed assertion is never
+     * reported. A failure of the close itself is added to the test's own failure, and does not
+     * take its place.
+     */
+    private record Opened(RecordMap map) implements AutoCloseable {
+        @Override
+        public void close() {
+            map.close();
+        }
+    }
+
     /** A load phase: fresh records join their pattern's run, readable at once, ingested in nid order when the phase ends. */
     @Test
     void freshRecordsOfALoadPhaseAreIngestedInNidOrder(@TempDir File dir) {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = ingestingMap(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(ingestingMap(db))) {
+            RecordMap map = opened.map();
             map.setLoadPhase(true);
             // Concepts, and a semantic of the next pattern: in format 3 the nid gives the kind.
             long a = Nid.compose64(2, 1);
@@ -53,15 +73,14 @@ class RecordMapTest {
             assertArrayEquals(recordC, map.stored(c));
             assertArrayEquals(recordB, map.get(b), "read after the phase");
             assertEquals(0, map.flushed(), "nothing went through the writer");
-            map.close();
         }
     }
 
     /** A record that is not fresh goes through the writer even in a load phase, unioned with what is stored. */
     @Test
     void aRecordWithSomethingStoredGoesThroughTheWriterInALoadPhase(@TempDir File dir) {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = ingestingMap(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(ingestingMap(db))) {
+            RecordMap map = opened.map();
             map.put(CONCEPT, Records.concept(CONCEPT, STAMP_A));
             map.awaitPendingWrites();
             map.setLoadPhase(true);
@@ -70,15 +89,14 @@ class RecordMapTest {
             map.awaitPendingWrites();
             assertEquals(2, Records.versionCount(map.stored(CONCEPT)));
             assertEquals(0, map.recordsIngested());
-            map.close();
         }
     }
 
     /** A load phase's references are collected, sorted, written once, and pending until then. */
     @Test
     void referencesOfALoadPhaseAreIngestedSorted(@TempDir File dir) throws Exception {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = ingestingMap(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(ingestingMap(db))) {
+            RecordMap map = opened.map();
             map.setLoadPhase(true);
             long first = Nid.compose64(4, 1);
             long second = Nid.compose64(4, 2);
@@ -93,7 +111,6 @@ class RecordMapTest {
             assertNotNull(db.db.get(db.handle(Rocks64Store.Family.REFERENCES), Keys.reference(CONCEPT, second)));
             assertEquals(3, map.referencesIngested());
             map.awaitPendingWrites();
-            map.close();
         }
     }
 
@@ -104,9 +121,8 @@ class RecordMapTest {
      */
     @Test
     void freshPutsUnderContentionAreAlwaysReadableAndAllIngested(@TempDir File dir) throws Exception {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = new RecordMap(db.db, db.handle(Rocks64Store.Family.ENTITIES), db.handle(Rocks64Store.Family.REFERENCES),
-                    stamp -> false, db.recordIngest(4096, 64));
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(smallRunsMap(db))) {
+            RecordMap map = opened.map();
             map.setLoadPhase(true);
             int threads = 8;
             int perThread = 2_000;
@@ -145,7 +161,6 @@ class RecordMapTest {
                 }
             }
             assertEquals(0, missing, "records or references missing from RocksDB after the phase");
-            map.close();
         }
     }
 
@@ -157,9 +172,8 @@ class RecordMapTest {
      */
     @Test
     void putsRacingASealAreReadable(@TempDir File dir) throws Exception {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = new RecordMap(db.db, db.handle(Rocks64Store.Family.ENTITIES), db.handle(Rocks64Store.Family.REFERENCES),
-                    stamp -> false, db.recordIngest(4096, 64));
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(smallRunsMap(db))) {
+            RecordMap map = opened.map();
             map.setLoadPhase(true);
             int threads = 32;
             int perThread = 2_000;
@@ -192,7 +206,6 @@ class RecordMapTest {
                 }
             }
             assertEquals(0, missing, "records missing from RocksDB after the phase");
-            map.close();
         }
     }
 
@@ -202,9 +215,8 @@ class RecordMapTest {
      */
     @Test
     void putsRacingThePhaseEndLeaveNoRunBehind(@TempDir File dir) throws Exception {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = new RecordMap(db.db, db.handle(Rocks64Store.Family.ENTITIES), db.handle(Rocks64Store.Family.REFERENCES),
-                    stamp -> false, db.recordIngest(4096, 64));
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(smallRunsMap(db))) {
+            RecordMap map = opened.map();
             map.setLoadPhase(true);
             int threads = 16;
             int perThread = 3_000;
@@ -238,7 +250,6 @@ class RecordMapTest {
                 }
             }
             assertEquals(0, missing, "records missing from RocksDB after the phase and the queue drained");
-            map.close();
         }
     }
 
@@ -253,8 +264,8 @@ class RecordMapTest {
      */
     @Test
     void aRecordOfARunAnotherThreadJustOpenedIsReadable(@TempDir File dir) throws Exception {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = ingestingMap(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(ingestingMap(db))) {
+            RecordMap map = opened.map();
             int threads = 4 * Runtime.getRuntime().availableProcessors();
             int rounds = 300;
             java.util.concurrent.atomic.AtomicInteger unreadable = new java.util.concurrent.atomic.AtomicInteger();
@@ -292,7 +303,6 @@ class RecordMapTest {
             map.setLoadPhase(false);
             assertEquals(0, unreadable.get(), "records unreadable right after their put, in a run another thread had just opened");
             assertEquals((long) threads * rounds, map.recordsIngested(), "records ingested");
-            map.close();
         }
     }
 
@@ -310,8 +320,8 @@ class RecordMapTest {
 
     @Test
     void aRecordIsReadBackAtOnceAndWrittenBehind(@TempDir File dir) {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = map(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(map(db))) {
+            RecordMap map = opened.map();
             byte[] record = Records.concept(CONCEPT, STAMP_A);
             map.put(CONCEPT, record);
             assertArrayEquals(record, map.get(CONCEPT), "read while pending");
@@ -319,14 +329,13 @@ class RecordMapTest {
             assertArrayEquals(record, map.stored(CONCEPT), "written behind");
             assertArrayEquals(record, map.get(CONCEPT), "read after the write");
             assertEquals(1, map.flushed());
-            map.close();
         }
     }
 
     @Test
     void aSecondVersionUnionsWithTheFirstAtEveryStep(@TempDir File dir) {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = map(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(map(db))) {
+            RecordMap map = opened.map();
             map.put(CONCEPT, Records.concept(CONCEPT, STAMP_A));
             map.awaitPendingWrites();
             map.put(CONCEPT, Records.concept(CONCEPT, STAMP_B));
@@ -336,16 +345,17 @@ class RecordMapTest {
             map.put(CONCEPT, Records.concept(CONCEPT, STAMP_A));
             map.put(CONCEPT, Records.concept(CONCEPT, STAMP_B));
             assertEquals(2, Records.versionCount(map.get(CONCEPT)), "the same versions again change nothing");
+            // The close writes what is pending; the try statement's close then finds nothing to do.
             map.close();
-            assertEquals(2, Records.versionCount(map.stored(CONCEPT)));
+            assertEquals(2, Records.versionCount(map.stored(CONCEPT)), "written by the close");
         }
     }
 
     /** More puts than a batch holds: every one is written and counted, so a wait for the writer ends. */
     @Test
     void everyPutOfSeveralBatchesIsWrittenAndCounted(@TempDir File dir) {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = map(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(map(db))) {
+            RecordMap map = opened.map();
             int puts = 40_000;
             for (int element = 1; element <= puts; element++) {
                 long nid = Nid.compose64(2, element);
@@ -358,23 +368,21 @@ class RecordMapTest {
                 assertNotNull(map.stored(Nid.compose64(2, element)), "element " + element + " written");
             }
             assertNotNull(map.stored(Nid.compose64(2, puts)));
-            map.close();
         }
     }
 
     @Test
     void aMissingRecordIsNull(@TempDir File dir) {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = map(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(map(db))) {
+            RecordMap map = opened.map();
             assertNull(map.get(Nid.compose64(2, 99)));
-            map.close();
         }
     }
 
     @Test
     void severalRecordsAreReadAtOnce(@TempDir File dir) {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = map(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(map(db))) {
+            RecordMap map = opened.map();
             long first = Nid.compose64(2, 1);
             long second = Nid.compose64(2, 2);
             long missing = Nid.compose64(2, 3);
@@ -385,21 +393,19 @@ class RecordMapTest {
             assertNotNull(records[0]);
             assertNotNull(records[1], "pending records are read too");
             assertNull(records[2]);
-            map.close();
         }
     }
 
     @Test
     void referencesArePendingUntilWritten(@TempDir File dir) throws Exception {
-        try (TestDb db = new TestDb(dir)) {
-            RecordMap map = map(db);
+        try (TestDb db = new TestDb(dir); Opened opened = new Opened(map(db))) {
+            RecordMap map = opened.map();
             long semantic = Nid.compose64(4, 1);
             map.addReference(CONCEPT, semantic);
             assertTrue(map.pendingReferencesTo(CONCEPT).contains(semantic));
             map.awaitPendingWrites();
             assertTrue(map.pendingReferencesTo(CONCEPT).isEmpty());
             assertNotNull(db.db.get(db.handle(Rocks64Store.Family.REFERENCES), Keys.reference(CONCEPT, semantic)));
-            map.close();
         }
     }
 
