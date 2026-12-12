@@ -11,6 +11,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 class RecordMapTest {
 
@@ -400,5 +401,141 @@ class RecordMapTest {
             assertNotNull(db.db.get(db.handle(Rocks64Store.Family.REFERENCES), Keys.reference(CONCEPT, semantic)));
             map.close();
         }
+    }
+
+    /**
+     * A reference is found from the moment its add returns, pending or stored, even when the add
+     * meets the writer clearing the component's pending references. The writer takes a written
+     * reference out of the component's set and drops the set once it is empty; an add that
+     * reached the set between those two steps was left in a set nothing reads, and the reference
+     * was neither pending nor stored until the next batch wrote it. In a busy reactor build a
+     * count of 1,000 references, taken right after the last merge, read 999 so (2026-12-11).
+     * Each round here makes the two meet: the writer clears the components in the order their
+     * references were added, from the moment the epoch moves, and from that same moment the test
+     * adds the next references in the opposite order, so the two cross at some component.
+     */
+    @Test
+    void aReferenceAddedWhileTheWriterClearsItsComponentIsFound(@TempDir File dir) throws Exception {
+        try (TestDb db = new TestDb(dir)) {
+            RecordMap map = map(db);
+            int components = 256;
+            int rounds = 400;
+            long[] referenced = new long[components];
+            long[] referencing = new long[components];
+            int element = 0;
+            for (int c = 0; c < components; c++) {
+                referenced[c] = Nid.compose64(2, c + 1);
+                referencing[c] = Nid.compose64(4, ++element);
+                map.addReference(referenced[c], referencing[c]);
+            }
+            // The map is closed whatever a round finds: its writer must stop before the database closes.
+            try {
+                for (int round = 1; round <= rounds; round++) {
+                    for (int c = 0; c < components; c++) {
+                        referencing[c] = Nid.compose64(4, ++element);
+                    }
+                    long epoch = map.referenceEpoch();
+                    // A record wakes the writer, which writes the references of the round before.
+                    long record = Nid.compose64(3, round);
+                    map.put(record, Records.concept(record, STAMP_A));
+                    awaitReferenceEpochAfter(map, epoch);
+                    // The writer clears in the order of the round before, so this round adds the other way.
+                    if (round % 2 == 1) {
+                        for (int c = components - 1; c >= 0; c--) {
+                            map.addReference(referenced[c], referencing[c]);
+                        }
+                    } else {
+                        for (int c = 0; c < components; c++) {
+                            map.addReference(referenced[c], referencing[c]);
+                        }
+                    }
+                    assertEveryReferenceIsPendingOrStored(db, map, referenced, referencing, "round " + round);
+                }
+            } finally {
+                map.close();
+            }
+        }
+    }
+
+    /**
+     * The same meeting in a load phase, where the thread that fills a chunk of references writes
+     * it and then clears them from the pending ones: a reference another thread adds as its
+     * component is cleared is found, pending or stored. Left in a dropped set, it was unseen
+     * until the next chunk filled or the phase ended. Each round one thread fills the chunk and
+     * clears the components first to last, and this one adds the next references last to first
+     * from the moment the epoch moves.
+     */
+    @Test
+    void aReferenceAddedWhileAChunkIsClearedIsFound(@TempDir File dir) throws Exception {
+        try (TestDb db = new TestDb(dir)) {
+            int components = 256;
+            int rounds = 100;
+            // A chunk holds two references to each component: this thread's of one round and the
+            // filling thread's of the next, whose last one fills it.
+            RecordMap map = new RecordMap(db.db, db.handle(Rocks64Store.Family.ENTITIES), db.handle(Rocks64Store.Family.REFERENCES),
+                    stamp -> false, db.recordIngest(RecordMap.RUN_BYTES, 2 * components));
+            map.setLoadPhase(true);
+            long[] referenced = new long[components];
+            long[] referencing = new long[components];
+            int element = 0;
+            for (int c = 0; c < components; c++) {
+                referenced[c] = Nid.compose64(2, c + 1);
+                referencing[c] = Nid.compose64(4, ++element);
+                map.addReference(referenced[c], referencing[c]);
+            }
+            java.util.concurrent.ExecutorService filler = java.util.concurrent.Executors.newSingleThreadExecutor();
+            try {
+                for (int round = 1; round <= rounds; round++) {
+                    long[] filling = new long[components];
+                    for (int c = 0; c < components; c++) {
+                        filling[c] = Nid.compose64(4, ++element);
+                        referencing[c] = Nid.compose64(4, ++element);
+                    }
+                    long epoch = map.referenceEpoch();
+                    java.util.concurrent.Future<?> filled = filler.submit(() -> {
+                        for (int c = 0; c < components; c++) {
+                            map.addReference(referenced[c], filling[c]);
+                        }
+                    });
+                    awaitReferenceEpochAfter(map, epoch);
+                    for (int c = components - 1; c >= 0; c--) {
+                        map.addReference(referenced[c], referencing[c]);
+                    }
+                    filled.get(30, java.util.concurrent.TimeUnit.SECONDS);
+                    assertEveryReferenceIsPendingOrStored(db, map, referenced, referencing, "round " + round);
+                }
+                map.setLoadPhase(false);
+                assertEquals((long) components * (2 * rounds + 1), map.referencesIngested(), "references ingested");
+            } finally {
+                // The filling thread ends and the map closes whatever a round finds, before the database closes.
+                filler.shutdown();
+                filler.awaitTermination(30, java.util.concurrent.TimeUnit.SECONDS);
+                map.close();
+            }
+        }
+    }
+
+    /** Spins until the epoch of the references column has moved: references were just written, and are about to be cleared from the pending ones. */
+    private static void awaitReferenceEpochAfter(RecordMap map, long epoch) {
+        long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(30);
+        for (long spins = 0; map.referenceEpoch() == epoch; spins++) {
+            if ((spins & 0xFFFF) == 0 && System.nanoTime() > deadline) {
+                fail("No references were written within 30 seconds");
+            }
+            Thread.onSpinWait();
+        }
+    }
+
+    /** Pending is read before stored, as the store reads them: the writer moves a reference from the one to the other. */
+    private static void assertEveryReferenceIsPendingOrStored(TestDb db, RecordMap map, long[] referenced, long[] referencing,
+                                                               String when) throws org.rocksdb.RocksDBException {
+        int unseen = 0;
+        for (int c = 0; c < referenced.length; c++) {
+            if (!map.pendingReferencesTo(referenced[c]).contains(referencing[c])
+                    && db.db.get(db.handle(Rocks64Store.Family.REFERENCES), Keys.reference(referenced[c], referencing[c])) == null) {
+                unseen++;
+            }
+        }
+        assertEquals(0, unseen, when + ": references neither pending nor stored right after their add");
     }
 }

@@ -218,7 +218,12 @@ final class RecordMap {
 
     /** Records that a semantic references a component, in the writer's next batch. */
     void addReference(long referencedNid, long referencingNid) {
-        pendingReferences.computeIfAbsent(referencedNid, key -> ConcurrentHashMap.newKeySet()).add(referencingNid);
+        // Under the map's lock for the component, as the removal is: see noLongerPending.
+        pendingReferences.compute(referencedNid, (key, pendingTo) -> {
+            Set<Long> to = pendingTo == null ? ConcurrentHashMap.newKeySet() : pendingTo;
+            to.add(referencingNid);
+            return to;
+        });
         if (loadPhase) {
             long[] referenced = null;
             long[] referencing = null;
@@ -302,6 +307,22 @@ final class RecordMap {
     }
 
     /**
+     * Takes a reference out of the pending ones once it is written, and the component's set out
+     * of the map once that leaves it empty. This and the add of {@link #addReference} run under
+     * the map's lock for the component, so a set is dropped only while no add can reach it. Done
+     * as two steps, an add could reach a set this had just found empty and was about to drop:
+     * the reference was then in a set nothing reads, neither pending nor stored until the next
+     * batch or chunk wrote it, and a count of 1,000 references taken right after the last merge
+     * read 999 in a busy reactor build (2026-12-11).
+     */
+    private void noLongerPending(long referencedNid, long referencingNid) {
+        pendingReferences.computeIfPresent(referencedNid, (key, to) -> {
+            to.remove(referencingNid);
+            return to.isEmpty() ? null : to;
+        });
+    }
+
+    /**
      * Waits until every record and reference handed to the writer before this call is in
      * RocksDB. A scan reads through a snapshot and does not consult what is pending, so it waits
      * here first.
@@ -348,10 +369,7 @@ final class RecordMap {
         try {
             db.delete(entities, Keys.of(nid));
             if (referencedNid != 0) {
-                Set<Long> pendingTo = pendingReferences.get(referencedNid);
-                if (pendingTo != null) {
-                    pendingTo.remove(nid);
-                }
+                noLongerPending(referencedNid, nid);
                 db.delete(references, Keys.reference(referencedNid, nid));
             }
             pendingReferences.remove(nid);
@@ -478,13 +496,7 @@ final class RecordMap {
             }
         }
         for (long[] reference : refs) {
-            Set<Long> to = pendingReferences.get(reference[0]);
-            if (to != null) {
-                to.remove(reference[1]);
-                if (to.isEmpty()) {
-                    pendingReferences.remove(reference[0], to);
-                }
-            }
+            noLongerPending(reference[0], reference[1]);
         }
         flushed.addAndGet(nids.size());
         referencesFlushed.addAndGet(refs.size());
@@ -628,13 +640,7 @@ final class RecordMap {
             }
             referenceEpoch.incrementAndGet();
             for (int i = 0; i < size; i++) {
-                Set<Long> to = pendingReferences.get(referenced[i]);
-                if (to != null) {
-                    to.remove(referencing[i]);
-                    if (to.isEmpty()) {
-                        pendingReferences.remove(referenced[i], to);
-                    }
-                }
+                noLongerPending(referenced[i], referencing[i]);
             }
             referencesIngested.addAndGet(size);
             flushLock.lock();
