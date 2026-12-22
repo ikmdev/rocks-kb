@@ -765,6 +765,22 @@ public final class Rocks64Store implements RocksEngine, NidGenerator, dev.ikm.ti
         forEachElementOf(pattern, procedure);
     }
 
+    /**
+     * How many semantics {@link #forEachSemanticNidOfPattern} visits, from the pattern's counter
+     * without visiting them.
+     *
+     * @throws IllegalStateException if the nid is not a pattern's
+     */
+    @Override
+    public int countSemanticsOfPattern(long patternNid) {
+        checkOpen();
+        int pattern = patternSequenceOf(patternNid);
+        if (pattern < Counters.FIRST_SEMANTIC_PATTERN) {
+            return 0;
+        }
+        return Math.max(0, counters.next(pattern) - Counters.FIRST_ELEMENT);
+    }
+
     private static int patternSequenceOf(long patternNid) {
         if (!Nid.isValid64(patternNid) || Nid.patternSequence64(patternNid) != Counters.PATTERN_OF_PATTERNS) {
             throw new IllegalStateException("Trying to iterate elements for entity that is not a pattern: " + patternNid);

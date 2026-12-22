@@ -1,7 +1,6 @@
 package dev.ikm.ike.kb.validation;
 
 import dev.ikm.ds.rocks.RocksProvider;
-import dev.ikm.tinkar.fixtures.PrimitiveDataServiceConformance;
 import dev.ikm.tinkar.fixtures.WithKeyValueProvider;
 
 /**
@@ -12,5 +11,5 @@ import dev.ikm.tinkar.fixtures.WithKeyValueProvider;
  * legacy engine's.
  */
 @WithKeyValueProvider(controllerClass = RocksProvider.OpenController.class, cleanOnStart = true)
-class RocksConformanceTest extends PrimitiveDataServiceConformance {
+class RocksConformanceTest extends RocksConformance {
 }

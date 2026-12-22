@@ -870,6 +870,26 @@ ensure they're not already freed when ColumnFamilyOptions closes.
         forEachElementOfPattern(Nid.narrowChecked(patternNid), procedure::value);
     }
 
+    /**
+     * How many semantics {@link #forEachSemanticNidOfPattern} visits, from the pattern's counter
+     * without visiting them. The interface's default lists every nid to count them, tens of
+     * milliseconds for a pattern of millions; tinkar-service counts a pattern on every page of its
+     * members, so a navigator asking about each of a concept's 36,529 children took minutes.
+     *
+     * @throws IllegalStateException if the nid is not a pattern
+     */
+    @Override
+    public int countSemanticsOfPattern(long patternNid) {
+        if (patternNid == EntityBinding.Concept.pattern().nid()
+                || patternNid == EntityBinding.Stamp.pattern().nid()
+                || patternNid == EntityBinding.Pattern.pattern().nid()) {
+            return 0;
+        }
+        EntityHandle.get(patternNid).expectPattern("Trying to count elements for entity that is not a pattern: ");
+        int patternSequence = (int) NidLayout.active().decodeElementSequence(patternNid);
+        return Math.toIntExact(this.sequenceMap.spliteratorOfPattern(patternSequence).estimateSize());
+    }
+
     /** Visits every element keyed under a pattern's sequence, whatever kind of entity it is. */
     private void forEachElementOfPattern(int patternNid, IntProcedure procedure) {
         int patternSequence = (int) NidLayout.active().decodeElementSequence(patternNid);

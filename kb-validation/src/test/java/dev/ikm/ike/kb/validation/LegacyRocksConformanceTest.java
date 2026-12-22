@@ -1,7 +1,6 @@
 package dev.ikm.ike.kb.validation;
 
 import dev.ikm.ds.rocks.RocksProvider;
-import dev.ikm.tinkar.fixtures.PrimitiveDataServiceConformance;
 import dev.ikm.tinkar.fixtures.WithKeyValueProvider;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -12,5 +11,5 @@ import org.junit.jupiter.api.extension.ExtendWith;
  */
 @ExtendWith(LegacyStoreLayout.class)
 @WithKeyValueProvider(controllerClass = RocksProvider.OpenController.class, cleanOnStart = true)
-class LegacyRocksConformanceTest extends PrimitiveDataServiceConformance {
+class LegacyRocksConformanceTest extends RocksConformance {
 }
